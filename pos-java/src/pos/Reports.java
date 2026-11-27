@@ -21,7 +21,8 @@ public final class Reports {
         sb.append(SEP);
         for (Sale.Line l : s.lines) {
             sb.append(l.name).append("\n");
-            sb.append(String.format("   %d × %.2f = %.2f%n", l.qty, l.price, l.total()));
+            sb.append(String.format("   %s %s × %.2f = %.2f%n", Product.fmtQty(l.qty),
+                    Product.unitName(l.byWeight), l.price, l.total()));
         }
         sb.append(SEP);
         sb.append(String.format("المجموع الفرعي: %.2f %s%n", s.subtotal, cur));
@@ -40,13 +41,15 @@ public final class Reports {
         String cur = store.getSetting("currency");
         List<Sale> sales = store.getSalesOn(day);
         double total = 0, tax = 0, disc = 0, cash = 0, card = 0;
-        Map<String, int[]> qty = new TreeMap<>();
+        Map<String, Double> qty = new TreeMap<>();
+        Map<String, Boolean> kg = new HashMap<>();
         Map<String, Double> amount = new HashMap<>();
         for (Sale s : sales) {
             total += s.total; tax += s.tax; disc += s.discount;
             if (s.paymentMethod.equals("نقداً")) cash += s.total; else card += s.total;
             for (Sale.Line l : s.lines) {
-                qty.computeIfAbsent(l.name, k -> new int[1])[0] += l.qty;
+                qty.merge(l.name, l.qty, Double::sum);
+                kg.put(l.name, l.byWeight);
                 amount.merge(l.name, l.total(), Double::sum);
             }
         }
@@ -63,16 +66,17 @@ public final class Reports {
             sb.append(String.format("متوسط الفاتورة: %.2f %s%n", total / sales.size(), cur));
         sb.append(SEP);
         sb.append("المنتجات المباعة:\n");
-        List<Map.Entry<String, int[]>> list = new ArrayList<>(qty.entrySet());
-        list.sort((a, b) -> b.getValue()[0] - a.getValue()[0]);
-        for (Map.Entry<String, int[]> e : list) {
-            sb.append(String.format("  %s : %d  (%.2f %s)%n", e.getKey(), e.getValue()[0],
-                    amount.get(e.getKey()), cur));
+        List<Map.Entry<String, Double>> list = new ArrayList<>(qty.entrySet());
+        list.sort((a, b) -> Double.compare(amount.get(b.getKey()), amount.get(a.getKey())));
+        for (Map.Entry<String, Double> e : list) {
+            sb.append(String.format("  %s : %s %s  (%.2f %s)%n", e.getKey(), Product.fmtQty(e.getValue()),
+                    Product.unitName(kg.get(e.getKey())), amount.get(e.getKey()), cur));
         }
         sb.append(SEP);
         sb.append("تنبيه مخزون منخفض (أقل من 5):\n");
         for (Product p : store.getProducts())
-            if (p.getStock() < 5) sb.append("  ").append(p.getName()).append(" : ").append(p.getStock()).append("\n");
+            if (p.getStock() < 5) sb.append("  ").append(p.getName()).append(" : ")
+                    .append(Product.fmtQty(p.getStock())).append(" ").append(p.getUnit()).append("\n");
         return sb.toString();
     }
 }

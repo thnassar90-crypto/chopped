@@ -13,23 +13,34 @@ public class DataStore {
     private final Path productsFile;
     private final Path salesFile;
     private final Path settingsFile;
+    private final Path usersFile;
 
     private final Map<String, Product> products = new LinkedHashMap<>();
     private final List<Sale> sales = new ArrayList<>();
     private final Properties settings = new Properties();
+    private final Map<String, User> users = new LinkedHashMap<>();
 
     public DataStore(Path dir) {
         this.dir = dir;
         this.productsFile = dir.resolve("products.csv");
         this.salesFile = dir.resolve("sales.csv");
         this.settingsFile = dir.resolve("settings.properties");
+        this.usersFile = dir.resolve("users.csv");
     }
+
+    public Path getDir() { return dir; }
 
     public void load() throws IOException {
         Files.createDirectories(dir);
         loadSettings();
         if (Files.exists(productsFile)) loadProducts(); else { seedProducts(); saveProducts(); }
         if (Files.exists(salesFile)) loadSales();
+        if (Files.exists(usersFile)) loadUsers();
+        if (users.isEmpty()) {
+            // أول تشغيل: مدير افتراضي admin / admin ويُطلب تغيير كلمة المرور
+            putUser(User.create("admin", "المدير", User.ADMIN, "admin", true));
+            saveUsers();
+        }
     }
 
     // ---------- الإعدادات ----------
@@ -37,8 +48,7 @@ public class DataStore {
         settings.setProperty("storeName", "Chopped");
         settings.setProperty("currency", "ر.س");
         settings.setProperty("taxRate", "15");
-        settings.setProperty("cashier", "كاشير 1");
-        if (Files.exists(settingsFile)) {
+                if (Files.exists(settingsFile)) {
             try (Reader r = Files.newBufferedReader(settingsFile, StandardCharsets.UTF_8)) { settings.load(r); }
         }
     }
@@ -73,10 +83,18 @@ public class DataStore {
         add("2006", "أجنحة دجاج 500غ", "دواجن", 7.00, 40);
         add("2007", "سمان طازج 600غ", "دواجن", 26.00, 15);
         add("2008", "دجاج مفروم 250غ", "دواجن", 11.00, 30);
+        add("3001", "لحم عجل طازج (بالكيلو)", "بالوزن", 75.00, 40, true);
+        add("3002", "لحم خروف طازج (بالكيلو)", "بالوزن", 65.00, 30, true);
+        add("3003", "كبدة طازجة (بالكيلو)", "بالوزن", 40.00, 15, true);
+        add("3004", "صدر دجاج فيليه (بالكيلو)", "بالوزن", 45.00, 25, true);
     }
 
-    private void add(String code, String name, String cat, double price, int stock) {
-        products.put(code, new Product(code, name, cat, price, stock));
+    private void add(String code, String name, String cat, double price, double stock) {
+        add(code, name, cat, price, stock, false);
+    }
+
+    private void add(String code, String name, String cat, double price, double stock, boolean byWeight) {
+        products.put(code, new Product(code, name, cat, price, stock, byWeight));
     }
 
     private void loadProducts() throws IOException {
@@ -86,17 +104,18 @@ public class DataStore {
             String[] p = Csv.split(line);
             if (p.length < 5) continue;
             try {
-                add(p[0], p[1], p[2], Double.parseDouble(p[3]), Integer.parseInt(p[4]));
+                boolean kg = p.length > 5 && p[5].trim().equals("kg");
+                add(p[0], p[1], p[2], Double.parseDouble(p[3]), Double.parseDouble(p[4]), kg);
             } catch (NumberFormatException ignored) { }
         }
     }
 
     public void saveProducts() throws IOException {
         List<String> out = new ArrayList<>();
-        out.add("#code,name,category,price,stock");
+        out.add("#code,name,category,price,stock,unit(pc|kg)");
         for (Product p : products.values()) {
             out.add(Csv.join(p.getCode(), p.getName(), p.getCategory(),
-                    String.valueOf(p.getPrice()), String.valueOf(p.getStock())));
+                    String.valueOf(p.getPrice()), Product.fmtQty(p.getStock()), p.isByWeight() ? "kg" : "pc"));
         }
         Files.write(productsFile, out, StandardCharsets.UTF_8);
     }
@@ -126,7 +145,8 @@ public class DataStore {
                             d(p[3]), d(p[4]), d(p[5]), d(p[6]), d(p[7]), d(p[8]), p[9], p[10]);
                     sales.add(current);
                 } else if (p[0].equals("L") && current != null && p.length >= 5) {
-                    current.lines.add(new Sale.Line(p[1], p[2], Integer.parseInt(p[3]), d(p[4])));
+                    boolean kg = p.length > 5 && p[5].equals("kg");
+                    current.lines.add(new Sale.Line(p[1], p[2], d(p[3]), d(p[4]), kg));
                 }
             } catch (RuntimeException ignored) { }
         }
@@ -142,7 +162,8 @@ public class DataStore {
                 String.valueOf(s.total), String.valueOf(s.paid), String.valueOf(s.change),
                 s.paymentMethod, s.cashier));
         for (Sale.Line l : s.lines) {
-            out.add(Csv.join("L", l.code, l.name, String.valueOf(l.qty), String.valueOf(l.price)));
+            out.add(Csv.join("L", l.code, l.name, Product.fmtQty(l.qty), String.valueOf(l.price),
+                    l.byWeight ? "kg" : "pc"));
         }
         Files.write(salesFile, out, StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -160,6 +181,36 @@ public class DataStore {
         int max = 0;
         for (Sale s : sales) max = Math.max(max, s.invoiceNo);
         return max + 1;
+    }
+
+    // ---------- المستخدمين ----------
+    private void loadUsers() throws IOException {
+        users.clear();
+        for (String line : Files.readAllLines(usersFile, StandardCharsets.UTF_8)) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] p = Csv.split(line);
+            if (p.length < 6) continue;
+            putUser(new User(p[0], p[1], p[2], p[3], p[4], Boolean.parseBoolean(p[5])));
+        }
+    }
+
+    public void saveUsers() throws IOException {
+        List<String> out = new ArrayList<>();
+        out.add("#username,displayName,role,salt,hash,mustChangePassword");
+        for (User u : users.values()) {
+            out.add(Csv.join(u.getUsername(), u.getDisplayName(), u.getRole(), u.getSalt(), u.getHash(),
+                    String.valueOf(u.mustChangePassword())));
+        }
+        Files.write(usersFile, out, StandardCharsets.UTF_8);
+    }
+
+    public Collection<User> getUsers() { return users.values(); }
+    public User findUser(String username) { return users.get(username.toLowerCase()); }
+    public void putUser(User u) { users.put(u.getUsername().toLowerCase(), u); }
+    public void removeUser(String username) { users.remove(username.toLowerCase()); }
+
+    public long adminCount() {
+        return users.values().stream().filter(User::isAdmin).count();
     }
 
     /** أدوات بسيطة لملفات CSV مع دعم علامات الاقتباس */

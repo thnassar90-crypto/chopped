@@ -8,12 +8,13 @@ import java.util.List;
 public class Sale {
     public static class Line {
         public final String code, name;
-        public final int qty;
+        public final double qty;
         public final double price;
-        public Line(String code, String name, int qty, double price) {
-            this.code = code; this.name = name; this.qty = qty; this.price = price;
+        public final boolean byWeight;
+        public Line(String code, String name, double qty, double price, boolean byWeight) {
+            this.code = code; this.name = name; this.qty = qty; this.price = price; this.byWeight = byWeight;
         }
-        public double total() { return qty * price; }
+        public double total() { return PosApp.round(qty * price); }
     }
 
     public final int invoiceNo;

@@ -17,7 +17,7 @@ public class ProductManagerDialog extends JDialog {
     public ProductManagerDialog(Frame owner, DataStore store) {
         super(owner, "إدارة المنتجات والمخزون", true);
         this.store = store;
-        String[] cols = {"الرمز", "الاسم", "التصنيف", "السعر", "المخزون"};
+        String[] cols = {"الرمز", "الاسم", "التصنيف", "السعر", "الوحدة", "المخزون"};
         model = new AbstractTableModel() {
             public int getRowCount() { return rows.size(); }
             public int getColumnCount() { return cols.length; }
@@ -29,7 +29,8 @@ public class ProductManagerDialog extends JDialog {
                     case 1 -> p.getName();
                     case 2 -> p.getCategory();
                     case 3 -> String.format("%.2f", p.getPrice());
-                    default -> p.getStock();
+                    case 4 -> p.getUnit();
+                    default -> Product.fmtQty(p.getStock());
                 };
             }
         };
@@ -81,16 +82,19 @@ public class ProductManagerDialog extends JDialog {
         cat.setEditable(true);
         cat.setSelectedItem(p == null ? "" : p.getCategory());
         JTextField price = new JTextField(p == null ? "" : String.valueOf(p.getPrice()));
-        JTextField stock = new JTextField(p == null ? "0" : String.valueOf(p.getStock()));
+        JTextField stock = new JTextField(p == null ? "0" : Product.fmtQty(p.getStock()));
+        JComboBox<String> unit = new JComboBox<>(new String[]{"بالقطعة", "بالوزن (كيلو)"});
+        unit.setSelectedIndex(p != null && p.isByWeight() ? 1 : 0);
         code.setEnabled(p == null);
-        JPanel f = new JPanel(new GridLayout(5, 2, 6, 6));
+        JPanel f = new JPanel(new GridLayout(6, 2, 6, 6));
         f.add(PosApp.label("الرمز / الباركود:")); f.add(code);
         f.add(PosApp.label("الاسم:")); f.add(name);
         f.add(PosApp.label("التصنيف:")); f.add(cat);
-        f.add(PosApp.label("السعر:")); f.add(price);
+        f.add(PosApp.label("طريقة البيع:")); f.add(unit);
+        f.add(PosApp.label("السعر (للقطعة أو للكيلو):")); f.add(price);
         f.add(PosApp.label("المخزون:")); f.add(stock);
         f.applyComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
-        f.setPreferredSize(new Dimension(460, 200));
+        f.setPreferredSize(new Dimension(500, 240));
         while (JOptionPane.showConfirmDialog(this, f, p == null ? "منتج جديد" : "تعديل منتج",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
             String c = code.getText().trim(), n = name.getText().trim();
@@ -102,17 +106,18 @@ public class ProductManagerDialog extends JDialog {
                 JOptionPane.showMessageDialog(this, "يوجد منتج بنفس الرمز");
                 continue;
             }
-            double pr; int st;
+            boolean kg = unit.getSelectedIndex() == 1;
+            double pr, st;
             try {
                 pr = Double.parseDouble(price.getText().trim());
-                st = Integer.parseInt(stock.getText().trim());
-                if (pr < 0) throw new NumberFormatException();
+                st = Double.parseDouble(stock.getText().trim());
+                if (pr < 0 || (!kg && st != Math.rint(st))) throw new NumberFormatException();
             } catch (NumberFormatException e) {
                 JOptionPane.showMessageDialog(this, "السعر أو المخزون غير صحيح");
                 continue;
             }
-            if (p == null) store.putProduct(new Product(c, n, ct, pr, st));
-            else { p.setName(n); p.setCategory(ct); p.setPrice(pr); p.setStock(st); }
+            if (p == null) store.putProduct(new Product(c, n, ct, pr, st, kg));
+            else { p.setName(n); p.setCategory(ct); p.setPrice(pr); p.setStock(st); p.setByWeight(kg); }
             save();
             return;
         }
@@ -121,10 +126,13 @@ public class ProductManagerDialog extends JDialog {
     private void addStock() {
         Product p = sel();
         if (p == null) return;
-        String s = JOptionPane.showInputDialog(this, "الكمية المضافة إلى مخزون \"" + p.getName() + "\":", "1");
+        String s = JOptionPane.showInputDialog(this, "الكمية المضافة (" + p.getUnit() + ") إلى مخزون \""
+                + p.getName() + "\":", "1");
         if (s == null) return;
         try {
-            p.setStock(p.getStock() + Integer.parseInt(s.trim()));
+            double q = Double.parseDouble(s.trim().replace(',', '.'));
+            if (!p.isByWeight() && q != Math.rint(q)) throw new NumberFormatException();
+            p.setStock(p.getStock() + q);
             save();
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(this, "أدخل رقماً صحيحاً");

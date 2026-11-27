@@ -9,6 +9,8 @@ import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,6 +30,7 @@ public class PosApp extends JFrame {
     static final DateTimeFormatter DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final DataStore store;
+    private final User user;
     private final List<CartItem> cart = new ArrayList<>();
     private final CartModel cartModel = new CartModel();
     private final JTable cartTable = new JTable(cartModel);
@@ -45,10 +48,14 @@ public class PosApp extends JFrame {
     private final JLabel clockLbl = new JLabel();
     private final JLabel headerLbl = new JLabel();
 
-    public PosApp(DataStore store) {
+    public PosApp(DataStore store, User user) {
         super("نقاط البيع - الكاشير");
         this.store = store;
-        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        this.user = user;
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            public void windowClosing(java.awt.event.WindowEvent e) { exitApp(); }
+        });
         setSize(1280, 780);
         setMinimumSize(new Dimension(1000, 650));
         setLocationRelativeTo(null);
@@ -82,13 +89,16 @@ public class PosApp extends JFrame {
     private JMenuBar buildMenu() {
         JMenuBar bar = new JMenuBar();
         JMenu file = new JMenu("ملف");
-        file.add(item("الإعدادات", e -> openSettings()));
+        file.add(adminItem("الإعدادات", e -> openSettings()));
+        file.add(adminItem("إدارة المستخدمين", e -> new UserManagerDialog(this, store, user).setVisible(true)));
+        file.add(item("تغيير كلمة المرور", e -> LoginDialog.ChangePassword.ask(this, store, user, true)));
         file.addSeparator();
-        file.add(item("خروج", e -> System.exit(0)));
+        file.add(item("تسجيل الخروج", e -> logout()));
+        file.add(item("خروج", e -> exitApp()));
         JMenu products = new JMenu("المنتجات");
-        products.add(item("إدارة المنتجات والمخزون", e -> openProductManager()));
+        products.add(adminItem("إدارة المنتجات والمخزون", e -> openProductManager()));
         JMenu reports = new JMenu("التقارير");
-        reports.add(item("تقرير مبيعات اليوم", e -> openDailyReport()));
+        reports.add(adminItem("تقرير مبيعات اليوم", e -> openDailyReport()));
         reports.add(item("سجل الفواتير", e -> openInvoiceHistory()));
         for (JMenu m : new JMenu[]{file, products, reports}) { m.setFont(FONT); bar.add(m); }
         bar.applyComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
@@ -100,6 +110,31 @@ public class PosApp extends JFrame {
         i.setFont(FONT);
         i.addActionListener(l);
         return i;
+    }
+
+    /** عنصر قائمة متاح للمدير فقط */
+    private JMenuItem adminItem(String text, java.awt.event.ActionListener l) {
+        JMenuItem i = item(text, l);
+        if (!user.isAdmin()) {
+            i.setEnabled(false);
+            i.setToolTipText("للمدير فقط");
+        }
+        return i;
+    }
+
+    private boolean confirmLeaveCart() {
+        return cart.isEmpty() || JOptionPane.showConfirmDialog(this,
+                "توجد فاتورة مفتوحة وستُلغى. متابعة؟", "تأكيد", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
+    }
+
+    private void logout() {
+        if (!confirmLeaveCart()) return;
+        dispose();
+        SwingUtilities.invokeLater(() -> startSession(store));
+    }
+
+    private void exitApp() {
+        if (confirmLeaveCart()) System.exit(0);
     }
 
     private JPanel buildHeader() {
@@ -117,7 +152,8 @@ public class PosApp extends JFrame {
     }
 
     private void updateHeader() {
-        headerLbl.setText(store.getSetting("storeName") + "  |  " + store.getSetting("cashier"));
+        headerLbl.setText(store.getSetting("storeName") + "  |  " + user.getDisplayName()
+                + " (" + user.getRoleName() + ")");
     }
 
     private JPanel buildProductsPanel() {
@@ -128,6 +164,7 @@ public class PosApp extends JFrame {
         top.setOpaque(false);
         top.add(label("الباركود / الرمز (Enter):"));
         barcodeField.setFont(FONT_BOLD);
+        barcodeField.setToolTipText("للكمية: 3*1001   للوزن بالكيلو: 1.25*3001");
         barcodeField.addActionListener(e -> addByCode());
         top.add(barcodeField);
         top.add(label("بحث بالاسم:"));
@@ -174,7 +211,7 @@ public class PosApp extends JFrame {
         cartBtns.setOpaque(false);
         cartBtns.add(button("+ كمية", null, e -> changeQty(1)));
         cartBtns.add(button("- كمية", null, e -> changeQty(-1)));
-        cartBtns.add(button("تعديل الكمية", null, e -> setQty()));
+        cartBtns.add(button("تعديل الكمية / الوزن", null, e -> setQty()));
         cartBtns.add(button("حذف البند", null, e -> removeSelected()));
         cartBtns.add(button("إلغاء الفاتورة", RED, e -> clearCart(true)));
         south.add(cartBtns, BorderLayout.NORTH);
@@ -282,12 +319,19 @@ public class PosApp extends JFrame {
             if (!q.isEmpty() && !p.getName().toLowerCase().contains(q) && !p.getCode().contains(q)) continue;
             JButton b = new JButton("<html><div style='text-align:center'><b>" + escape(p.getName())
                     + "</b><br>" + String.format("%.2f", p.getPrice()) + " " + escape(cur())
-                    + "<br><small>المخزون: " + p.getStock() + "</small></div></html>");
+                    + (p.isByWeight() ? " / كغ" : "")
+                    + "<br><small>المخزون: " + Product.fmtQty(p.getStock()) + " " + p.getUnit()
+                    + "</small></div></html>");
             b.setFont(FONT);
             b.setFocusable(false);
             b.setPreferredSize(new Dimension(150, 90));
             b.setBackground(p.getStock() > 0 ? Color.WHITE : new Color(0xFFCDD2));
-            b.addActionListener(e -> addToCart(p, 1));
+            b.addActionListener(e -> {
+                if (!p.isByWeight()) { addToCart(p, 1); return; }
+                Double w = askWeight(p, null);
+                if (w != null) addToCart(p, w);
+                refocus();
+            });
             productGrid.add(b);
         }
         productGrid.applyComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
@@ -302,32 +346,89 @@ public class PosApp extends JFrame {
     private void addByCode() {
         String code = barcodeField.getText().trim();
         if (code.isEmpty()) return;
-        int qty = 1;
-        // دعم صيغة "3*1001" لإضافة كمية مباشرة
+        Double qty = null;
+        // دعم صيغة "3*1001" لإضافة كمية، أو "1.25*3001" لإضافة وزن بالكيلو
         int star = code.indexOf('*');
         if (star > 0) {
-            try { qty = Integer.parseInt(code.substring(0, star).trim()); } catch (NumberFormatException ignored) { }
+            qty = parseQty(code.substring(0, star));
             code = code.substring(star + 1).trim();
         }
         Product p = store.findProduct(code);
         if (p == null) {
             Toolkit.getDefaultToolkit().beep();
             JOptionPane.showMessageDialog(this, "لا يوجد منتج بالرمز: " + code, "غير موجود", JOptionPane.WARNING_MESSAGE);
-        } else addToCart(p, Math.max(1, qty));
+        } else if (qty != null && !p.isByWeight() && qty != Math.rint(qty)) {
+            JOptionPane.showMessageDialog(this, "هذا المنتج يباع بالقطعة، أدخل عدداً صحيحاً");
+        } else {
+            if (qty == null) qty = p.isByWeight() ? askWeight(p, null) : 1.0;
+            if (qty != null && qty > 0) addToCart(p, qty);
+        }
         barcodeField.setText("");
-        barcodeField.requestFocusInWindow();
+        refocus();
+    }
+
+    /** إعادة التركيز لحقل الباركود بعد إغلاق أي نافذة حوار */
+    private void refocus() {
+        SwingUtilities.invokeLater(() -> {
+            toFront();
+            barcodeField.requestFocus();
+        });
+    }
+
+    /** قراءة كمية (تقبل الفاصلة العشرية العربية) */
+    static Double parseQty(String s) {
+        try {
+            double v = Double.parseDouble(s.trim().replace('٫', '.').replace(',', '.'));
+            return v > 0 ? Product.roundQty(v) : null;
+        } catch (NumberFormatException e) { return null; }
+    }
+
+    /** نافذة إدخال الوزن بالكيلو للمنتجات الموزونة */
+    private Double askWeight(Product p, Double current) {
+        JTextField f = new JTextField(current == null ? "" : Product.fmtQty(current));
+        f.setFont(FONT_BIG);
+        JLabel price = new JLabel(" ");
+        price.setFont(FONT_BOLD);
+        price.setForeground(GREEN);
+        f.getDocument().addDocumentListener(new SimpleDocListener(() -> {
+            Double w = parseQty(f.getText());
+            price.setText(w == null ? " " : "السعر: " + money(round(w * p.getPrice())));
+        }));
+        JPanel panel = new JPanel(new GridLayout(0, 1, 6, 6));
+        panel.add(label(p.getName() + "  (" + String.format("%.2f", p.getPrice()) + " " + cur() + " / كغ)"));
+        panel.add(label("الوزن بالكيلو (مثال 0.750):"));
+        panel.add(f);
+        panel.add(price);
+        panel.applyComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
+        while (true) {
+            JOptionPane pane = new JOptionPane(panel, JOptionPane.PLAIN_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
+            JDialog d = pane.createDialog(this, "إدخال الوزن");
+            d.addWindowFocusListener(new java.awt.event.WindowAdapter() {
+                public void windowGainedFocus(java.awt.event.WindowEvent e) { f.requestFocusInWindow(); f.selectAll(); }
+            });
+            java.awt.event.ActionListener enter = e -> pane.setValue(JOptionPane.OK_OPTION);
+            f.addActionListener(enter);
+            d.setVisible(true);
+            f.removeActionListener(enter);
+            d.dispose();
+            if (!Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue())) return null;
+            Double w = parseQty(f.getText());
+            if (w != null) return w;
+            JOptionPane.showMessageDialog(this, "أدخل وزناً صحيحاً أكبر من صفر");
+        }
     }
 
     // ================= السلة =================
-    private int qtyInCart(Product p) {
+    private double qtyInCart(Product p) {
         for (CartItem c : cart) if (c.getProduct() == p) return c.getQuantity();
         return 0;
     }
 
-    private void addToCart(Product p, int qty) {
-        if (qtyInCart(p) + qty > p.getStock()) {
+    private void addToCart(Product p, double qty) {
+        if (qtyInCart(p) + qty > p.getStock() + 1e-9) {
             int r = JOptionPane.showConfirmDialog(this,
-                    "الكمية المطلوبة أكبر من المخزون المتوفر (" + p.getStock() + "). متابعة؟",
+                    "الكمية المطلوبة أكبر من المخزون المتوفر (" + Product.fmtQty(p.getStock()) + " "
+                            + p.getUnit() + "). متابعة؟",
                     "تنبيه المخزون", JOptionPane.YES_NO_OPTION);
             if (r != JOptionPane.YES_OPTION) return;
         }
@@ -354,7 +455,7 @@ public class PosApp extends JFrame {
         CartItem c = selected();
         if (c == null) return;
         int r = cartTable.getSelectedRow();
-        int q = c.getQuantity() + delta;
+        double q = Product.roundQty(c.getQuantity() + delta * (c.getProduct().isByWeight() ? 0.25 : 1));
         if (q <= 0) { cart.remove(c); r = -1; } else c.setQuantity(q);
         cartModel.fireTableDataChanged();
         if (r >= 0) cartTable.setRowSelectionInterval(r, r);
@@ -364,16 +465,23 @@ public class PosApp extends JFrame {
     private void setQty() {
         CartItem c = selected();
         if (c == null) return;
-        String s = JOptionPane.showInputDialog(this, "الكمية الجديدة:", c.getQuantity());
-        if (s == null) return;
-        try {
-            int q = Integer.parseInt(s.trim());
-            if (q <= 0) cart.remove(c); else c.setQuantity(q);
-            cartModel.fireTableDataChanged();
-            refreshTotals();
-        } catch (NumberFormatException e) {
-            JOptionPane.showMessageDialog(this, "أدخل رقماً صحيحاً");
+        Double q;
+        if (c.getProduct().isByWeight()) {
+            q = askWeight(c.getProduct(), c.getQuantity());
+            if (q == null) return;
+        } else {
+            String s = JOptionPane.showInputDialog(this, "الكمية الجديدة (0 للحذف):", Product.fmtQty(c.getQuantity()));
+            if (s == null) return;
+            if (s.trim().equals("0")) q = 0.0;
+            else {
+                q = parseQty(s);
+                if (q == null || q != Math.rint(q)) { JOptionPane.showMessageDialog(this, "أدخل عدداً صحيحاً"); return; }
+            }
         }
+        if (q <= 0) cart.remove(c); else c.setQuantity(q);
+        cartModel.fireTableDataChanged();
+        refreshTotals();
+        refocus();
     }
 
     private void removeSelected() {
@@ -428,10 +536,10 @@ public class PosApp extends JFrame {
                 "دفع بالبطاقة", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
 
         Sale sale = new Sale(store.nextInvoiceNo(), LocalDateTime.now(), subtotal(), discount(), tax(),
-                total, paid, round(paid - total), method, store.getSetting("cashier"));
+                total, paid, round(paid - total), method, user.getDisplayName());
         for (CartItem c : cart) {
             Product p = c.getProduct();
-            sale.lines.add(new Sale.Line(p.getCode(), p.getName(), c.getQuantity(), p.getPrice()));
+            sale.lines.add(new Sale.Line(p.getCode(), p.getName(), c.getQuantity(), p.getPrice(), p.isByWeight()));
             p.setStock(p.getStock() - c.getQuantity());
         }
         try {
@@ -443,7 +551,7 @@ public class PosApp extends JFrame {
         clearCart(false);
         refreshProducts();
         ReceiptDialog.show(this, store, sale);
-        barcodeField.requestFocusInWindow();
+        refocus();
     }
 
     // ================= النوافذ =================
@@ -457,12 +565,10 @@ public class PosApp extends JFrame {
 
     private void openSettings() {
         JTextField name = new JTextField(store.getSetting("storeName"));
-        JTextField cashier = new JTextField(store.getSetting("cashier"));
         JTextField currency = new JTextField(store.getSetting("currency"));
         JTextField tax = new JTextField(store.getSetting("taxRate"));
-        JPanel p = new JPanel(new GridLayout(4, 2, 6, 6));
+        JPanel p = new JPanel(new GridLayout(3, 2, 6, 6));
         p.add(label("اسم المتجر:")); p.add(name);
-        p.add(label("اسم الكاشير:")); p.add(cashier);
         p.add(label("العملة:")); p.add(currency);
         p.add(label("نسبة الضريبة %:")); p.add(tax);
         p.applyComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
@@ -475,7 +581,6 @@ public class PosApp extends JFrame {
             return;
         }
         store.setSetting("storeName", name.getText().trim());
-        store.setSetting("cashier", cashier.getText().trim());
         store.setSetting("currency", currency.getText().trim());
         store.setSetting("taxRate", tax.getText().trim());
         try { store.saveSettings(); } catch (IOException ex) {
@@ -513,7 +618,7 @@ public class PosApp extends JFrame {
             return switch (c) {
                 case 0 -> i.getProduct().getName();
                 case 1 -> String.format("%.2f", i.getProduct().getPrice());
-                case 2 -> i.getQuantity();
+                case 2 -> Product.fmtQty(i.getQuantity()) + " " + i.getProduct().getUnit();
                 default -> String.format("%.2f", i.getTotal());
             };
         }
@@ -532,11 +637,27 @@ public class PosApp extends JFrame {
         UIManager.put("OptionPane.okButtonText", "موافق");
         UIManager.put("OptionPane.cancelButtonText", "إلغاء");
 
-        DataStore store = new DataStore(Paths.get(args.length > 0 ? args[0] : "data"));
+        DataStore store = new DataStore(args.length > 0 ? Paths.get(args[0]) : defaultDataDir());
         try { store.load(); } catch (IOException e) {
             JOptionPane.showMessageDialog(null, "تعذر تحميل البيانات: " + e.getMessage());
             return;
         }
-        SwingUtilities.invokeLater(() -> new PosApp(store).setVisible(true));
+        SwingUtilities.invokeLater(() -> startSession(store));
+    }
+
+    /** إظهار شاشة الدخول ثم فتح شاشة البيع */
+    static void startSession(DataStore store) {
+        User u = LoginDialog.show(store);
+        if (u == null) System.exit(0);
+        new PosApp(store, u).setVisible(true);
+    }
+
+    /** مجلد البيانات: بجانب ملف JAR عند التشغيل منه، وإلا مجلد data الحالي */
+    static Path defaultDataDir() {
+        try {
+            Path p = Paths.get(PosApp.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (Files.isRegularFile(p)) return p.getParent().resolve("data");
+        } catch (Exception ignored) { }
+        return Paths.get("data");
     }
 }
