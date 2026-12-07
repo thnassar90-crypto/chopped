@@ -1,0 +1,18 @@
+{
+  "token": "ضع_التوكن_هون",
+  "base_url": "https://food-erb.abdelrahman.aait-d.com/api/dashboard/",
+
+  "branches": {
+    "17": { "name": "صلاح الدين", "trust_store": "Main Store" },
+    "14": { "name": "الملقا",     "trust_store": "Chopped02" },
+    "16": { "name": "الخبر",      "trust_store": "شوبد الخبر" }
+  },
+
+  "output_qty_rule": "sum_of_materials",
+  "grouping": "daily",
+
+  "timezone_offset_hours": 3,
+  "per_page": 100,
+  "request_delay_seconds": 0.2,
+  "exports_dir": "exports"
+}
